@@ -24,7 +24,6 @@ import {
   ShoppingCart,
   Sparkles,
   Trash2,
-  Upload,
   Volume2,
   VolumeX,
   X,
@@ -782,19 +781,6 @@ export default function AdminDashboardPage() {
                 >
                   <Download className="h-3.5 w-3.5" />
                   Template
-                </button>
-                <button
-                  type="button"
-                  disabled={importingExcel}
-                  onClick={() => excelInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
-                >
-                  {importingExcel ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="h-3.5 w-3.5" />
-                  )}
-                  {importingExcel ? "Importing..." : "Import Excel"}
                 </button>
                 <button
                   type="button"
