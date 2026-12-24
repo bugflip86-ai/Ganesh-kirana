@@ -1,0 +1,57 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: check if the request is from a signed-in admin user.
+    // IMPORTANT: Keep Email/Password self-signup DISABLED in Firebase Auth.
+    // For extra protection, replace the line below with your exact owner email:
+    //   return request.auth != null && request.auth.token.email == "owner@yourdomain.com";
+    function isAdmin() {
+      return request.auth != null;
+    }
+
+    // Products collection:
+    // - Anyone can browse/read products
+    // - Only authenticated admin can create or delete products
+    // - Authenticated admin can update anything;
+    //   Public checkout transaction can ONLY decrement stock (and optionally flip isAvailable to false when stock hits 0)
+    match /products/{productId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'isAvailable']) &&
+        request.resource.data.stock is number &&
+        request.resource.data.stock >= 0 &&
+        request.resource.data.stock < resource.data.stock &&
+        (
+          request.resource.data.isAvailable == resource.data.isAvailable ||
+          (request.resource.data.stock == 0 && request.resource.data.isAvailable == false)
+        )
+      );
+    }
+
+    // Orders collection:
+    // - Public can create a new order with status "Pending" and paymentMethod "COD"
+    // - Public can fetch a SINGLE order by exact Order ID (get) for /track and /export/[orderId]
+    // - Only authenticated admin can LIST/browse all orders (prevents scraping customer phone/address PII)
+    // - Only authenticated admin can update order status or delete orders
+    match /orders/{orderId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if
+        !exists(/databases/$(database)/documents/orders/$(orderId)) &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.paymentMethod == 'COD' &&
+        request.resource.data.customerName is string &&
+        request.resource.data.phone is string &&
+        request.resource.data.address is string &&
+        request.resource.data.items is list &&
+        request.resource.data.items.size() > 0 &&
+        request.resource.data.items.size() <= 50 &&
+        request.resource.data.total is number &&
+        request.resource.data.total > 0;
+      allow update, delete: if isAdmin();
+    }
+  }
+}
