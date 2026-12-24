@@ -11,7 +11,9 @@ import {
 import {
   ArrowLeft,
   Bell,
+  Download,
   FileSpreadsheet,
+  Images,
   Loader2,
   LogOut,
   Package,
@@ -22,12 +24,15 @@ import {
   ShoppingCart,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { auth, isFirebaseConfigured } from "@/lib/firebase";
 import {
   addProduct,
+  bulkAddProducts,
   deleteProduct,
   seedSampleProducts,
   subscribeOrders,
@@ -35,7 +40,13 @@ import {
   updateOrderStatus,
   updateProduct,
 } from "@/lib/store";
-import { exportOrdersToExcel, exportOrderToExcel } from "@/lib/excel";
+import {
+  downloadProductImportTemplate,
+  exportOrdersToExcel,
+  exportOrderToExcel,
+  parseProductsFromExcel,
+} from "@/lib/excel";
+import { compressImageToDataUrl, normalizeMatchKey } from "@/lib/image";
 import { formatDateTime, formatINR, isSameDay } from "@/lib/utils";
 import { Order, OrderStatus, Product } from "@/types";
 import { ProductImage } from "@/components/ProductImage";
@@ -93,9 +104,17 @@ export default function AdminDashboardPage() {
   const [searchInv, setSearchInv] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [seeding, setSeeding] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [matchingPhotos, setMatchingPhotos] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
 
+  const excelInputRef = useRef<HTMLInputElement>(null);
+  const photosInputRef = useRef<HTMLInputElement>(null);
   const prevPendingCount = useRef<number | null>(null);
 
   useEffect(() => {
@@ -225,6 +244,114 @@ export default function AdminDashboardPage() {
       await seedSampleProducts();
     } finally {
       setSeeding(false);
+    }
+  };
+
+  const handleBulkExcelImport = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setBulkMessage(null);
+    setImportingExcel(true);
+    try {
+      const { products: parsed, skipped } = await parseProductsFromExcel(file);
+      if (parsed.length === 0) {
+        setBulkMessage({
+          type: "error",
+          text: "No valid products found. Download the Excel template and ensure each row has a Name and Price.",
+        });
+        return;
+      }
+      const added = await bulkAddProducts(parsed);
+      setBulkMessage({
+        type: "success",
+        text: `Imported ${added} product${added === 1 ? "" : "s"} successfully${skipped > 0 ? ` (${skipped} row${skipped === 1 ? "" : "s"} skipped)` : ""}.`,
+      });
+    } catch (err) {
+      setBulkMessage({
+        type: "error",
+        text:
+          err instanceof Error
+            ? `Import failed: ${err.message}`
+            : "Could not read the Excel file.",
+      });
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
+  const handleBulkPhotoMatch = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    if (products.length === 0) {
+      setBulkMessage({
+        type: "error",
+        text: "Import or add products first, then match photos by filename.",
+      });
+      return;
+    }
+
+    setBulkMessage(null);
+    setMatchingPhotos(true);
+    try {
+      const productByKey = new Map<string, Product>();
+      for (const p of products) {
+        const key = normalizeMatchKey(p.name);
+        if (key) productByKey.set(key, p);
+      }
+
+      let matched = 0;
+      const unmatched: string[] = [];
+
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) continue;
+        const fileKey = normalizeMatchKey(file.name);
+        let target = productByKey.get(fileKey);
+
+        // Soft fallback: check if filename contains or is contained in product name
+        if (!target && fileKey.length >= 3) {
+          target = products.find((p) => {
+            const pKey = normalizeMatchKey(p.name);
+            return pKey.includes(fileKey) || fileKey.includes(pKey);
+          });
+        }
+
+        if (!target) {
+          unmatched.push(file.name);
+          continue;
+        }
+
+        const dataUrl = await compressImageToDataUrl(file);
+        await updateProduct(target.id, { imageUrl: dataUrl });
+        matched++;
+      }
+
+      const unmatchedText =
+        unmatched.length > 0
+          ? ` Unmatched: ${unmatched.slice(0, 5).join(", ")}${unmatched.length > 5 ? ` +${unmatched.length - 5} more` : ""}.`
+          : "";
+
+      setBulkMessage({
+        type: matched > 0 ? "success" : "error",
+        text: `Matched ${matched} of ${files.length} photo${files.length === 1 ? "" : "s"} automatically.${unmatchedText}`,
+      });
+    } catch (err) {
+      setBulkMessage({
+        type: "error",
+        text:
+          err instanceof Error
+            ? `Photo matching failed: ${err.message}`
+            : "Could not process selected photos.",
+      });
+    } finally {
+      setMatchingPhotos(false);
     }
   };
 
@@ -617,16 +744,93 @@ export default function AdminDashboardPage() {
         {/* INVENTORY TAB */}
         {tab === "inventory" && (
           <section className="space-y-3">
-            <div className="relative max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchInv}
-                onChange={(e) => setSearchInv(e.target.value)}
-                placeholder="Filter inventory..."
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
-              />
+            {/* Hidden inputs for bulk Excel & photo matching */}
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleBulkExcelImport}
+              className="hidden"
+            />
+            <input
+              ref={photosInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleBulkPhotoMatch}
+              className="hidden"
+            />
+
+            {/* Toolbar */}
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchInv}
+                  onChange={(e) => setSearchInv(e.target.value)}
+                  placeholder="Filter inventory..."
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={downloadProductImportTemplate}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Template
+                </button>
+                <button
+                  type="button"
+                  disabled={importingExcel}
+                  onClick={() => excelInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                >
+                  {importingExcel ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  {importingExcel ? "Importing..." : "Import Excel"}
+                </button>
+                <button
+                  type="button"
+                  disabled={matchingPhotos}
+                  onClick={() => photosInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+                >
+                  {matchingPhotos ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Images className="h-3.5 w-3.5" />
+                  )}
+                  {matchingPhotos ? "Matching..." : "Match Photos"}
+                </button>
+              </div>
             </div>
+
+            {bulkMessage && (
+              <div
+                className={`flex items-start justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                  bulkMessage.type === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700"
+                }`}
+              >
+                <span>{bulkMessage.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setBulkMessage(null)}
+                  aria-label="Dismiss message"
+                  className="rounded p-0.5 hover:bg-black/5"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="overflow-x-auto">

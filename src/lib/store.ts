@@ -12,6 +12,7 @@ import {
   runTransaction,
   limit,
   getDoc,
+  writeBatch,
 } from "firebase/firestore";
 import { db, isFirebaseConfigured } from "./firebase";
 import { SEED_PRODUCTS } from "./seedData";
@@ -170,6 +171,51 @@ export async function addProduct(
   const id = `demo-prod-${Date.now()}`;
   writeLocalProducts([{ id, ...payload }, ...list]);
   return id;
+}
+
+export async function bulkAddProducts(
+  items: Omit<Product, "id" | "createdAt">[]
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const now = Date.now();
+
+  if (isFirebaseConfigured && db) {
+    const firestore = db;
+    const chunkSize = 400; // safely under Firestore 500-op batch limit
+    for (let i = 0; i < items.length; i += chunkSize) {
+      const batch = writeBatch(firestore);
+      const chunk = items.slice(i, i + chunkSize);
+      chunk.forEach((item, idx) => {
+        const ref = doc(collection(firestore, "products"));
+        batch.set(ref, {
+          name: item.name.trim(),
+          category: item.category,
+          unit: item.unit.trim() || "1 pc",
+          price: Number(item.price),
+          stock: Math.max(0, Math.floor(Number(item.stock))),
+          imageUrl: item.imageUrl?.trim() || "",
+          isAvailable: Boolean(item.isAvailable),
+          createdAt: now + i + idx,
+        });
+      });
+      await batch.commit();
+    }
+    return items.length;
+  }
+
+  const existing = readLocalProducts();
+  const created: Product[] = items.map((item, idx) => ({
+    ...item,
+    id: `demo-prod-${now}-${idx}`,
+    name: item.name.trim(),
+    unit: item.unit.trim() || "1 pc",
+    price: Number(item.price),
+    stock: Math.max(0, Math.floor(Number(item.stock))),
+    imageUrl: item.imageUrl?.trim() || "",
+    createdAt: now + idx,
+  }));
+  writeLocalProducts([...created, ...existing]);
+  return created.length;
 }
 
 export async function updateProduct(
