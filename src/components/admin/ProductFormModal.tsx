@@ -1,8 +1,51 @@
 "use client";
 
-import React, { useState } from "react";
-import { X, Loader2 } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { X, Loader2, Camera, Upload, Trash2 } from "lucide-react";
 import { Product, ProductCategory } from "@/types";
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read image file."));
+      el.src = objectUrl;
+    });
+
+    const maxSize = 500;
+    let { width, height } = img;
+    if (width > maxSize || height > maxSize) {
+      if (width >= height) {
+        height = Math.round((height * maxSize) / width);
+        width = maxSize;
+      } else {
+        width = Math.round((width * maxSize) / height);
+        height = maxSize;
+      }
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is not supported in this browser.");
+
+    // White background so transparent PNGs render cleanly as JPEG
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    let dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+    if (dataUrl.length > 400_000) {
+      dataUrl = canvas.toDataURL("image/jpeg", 0.55);
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 const CATEGORIES: ProductCategory[] = [
   "Dairy & Bread",
@@ -41,9 +84,38 @@ export function ProductFormModal({
     initialProduct?.isAvailable ?? true
   );
   const [saving, setSaving] = useState(false);
+  const [processingImage, setProcessingImage] = useState(false);
   const [error, setError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
+
+  const isDataUrl = imageUrl.startsWith("data:image/");
+
+  const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      setError("Please select a valid image file.");
+      return;
+    }
+
+    setError("");
+    setProcessingImage(true);
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      setImageUrl(compressed);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to process image."
+      );
+    } finally {
+      setProcessingImage(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,19 +269,89 @@ export function ProductFormModal({
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-bold text-slate-700">
-              Image URL (Optional)
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-slate-700">
+              Product Photo (Optional)
             </label>
+
+            {/* Preview */}
+            {imageUrl && (
+              <div className="relative mx-auto flex h-32 w-32 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl}
+                  alt="Product preview"
+                  className="h-full w-full object-contain p-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={() => setImageUrl("")}
+                  aria-label="Remove photo"
+                  className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 p-1 text-white hover:bg-red-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Hidden file inputs */}
             <input
-              type="url"
-              value={imageUrl}
-              onChange={(e) => setImageUrl(e.target.value)}
-              placeholder="https://res.cloudinary.com/..."
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageFile}
+              className="hidden"
             />
-            <p className="mt-1 text-[11px] text-slate-400">
-              Leave blank to show a clean category icon placeholder.
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleImageFile}
+              className="hidden"
+            />
+
+            {/* Upload & Camera buttons */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={processingImage}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 transition hover:border-brand-300 hover:bg-brand-50 hover:text-brand-700 disabled:opacity-60"
+              >
+                {processingImage ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                Upload Photo
+              </button>
+              <button
+                type="button"
+                disabled={processingImage}
+                onClick={() => cameraInputRef.current?.click()}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-brand-200 bg-brand-50 px-3 py-2.5 text-xs font-bold text-brand-700 transition hover:bg-brand-100 disabled:opacity-60"
+              >
+                <Camera className="h-4 w-4" />
+                Take Photo
+              </button>
+            </div>
+
+            {/* Optional URL input */}
+            {!isDataUrl && (
+              <input
+                type="url"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                placeholder="Or paste Image URL (https://...)"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+              />
+            )}
+
+            <p className="text-[11px] text-slate-400">
+              {isDataUrl
+                ? "Photo attached & auto-compressed for fast loading."
+                : "Upload from gallery, capture with camera, paste a URL, or leave blank for a category icon."}
             </p>
           </div>
 
